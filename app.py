@@ -1,20 +1,25 @@
-"""Ruso A1 · Práctica — aplicación Flask con cuentas y progreso."""
+"""Ruso A1 · Práctica — aplicación Flask con cuentas, progreso y repaso espaciado."""
+import gzip
+import json
+import mimetypes
 import os
 import re
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, jsonify, make_response, request, send_from_directory, session
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import UniqueConstraint, func
+from sqlalchemy import UniqueConstraint, func, inspect, text
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import safe_join
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def database_url():
     url = os.environ.get("DATABASE_URL", "sqlite:///" + os.path.join(BASE_DIR, "local.db"))
+    # Usar siempre el driver psycopg (v3), venga la URL como "postgres://" o "postgresql://"
     for prefix in ("postgres://", "postgresql://"):
         if url.startswith(prefix):
             url = "postgresql+psycopg://" + url[len(prefix):]
@@ -48,6 +53,7 @@ class User(db.Model):
     name = db.Column(db.String(60), nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime, default=now, nullable=False)
+    prefs = db.Column(db.Text, nullable=True)                # JSON: voz, meta diaria, textos propios…
 
 
 class ItemStat(db.Model):
@@ -60,6 +66,8 @@ class ItemStat(db.Model):
     right = db.Column(db.Integer, default=0, nullable=False)
     wrong = db.Column(db.Integer, default=0, nullable=False)
     last_ok = db.Column(db.Boolean, default=False, nullable=False)
+    box = db.Column(db.Integer, default=0, nullable=False)  # caja del repaso espaciado (0 = aprendiendo)
+    due = db.Column(db.DateTime, nullable=True)             # cuándo toca repasarla
     updated_at = db.Column(db.DateTime, default=now, onupdate=now, nullable=False)
     __table_args__ = (UniqueConstraint("user_id", "key", name="uq_user_key"),)
 
@@ -74,14 +82,47 @@ class StudySession(db.Model):
     created_at = db.Column(db.DateTime, default=now, nullable=False, index=True)
 
 
-with app.app_context():
+# Días hasta el próximo repaso según la caja (0 = hoy mismo)
+INTERVALS = [0, 1, 3, 7, 14, 30, 60]
+MAX_BOX = len(INTERVALS) - 1
+
+
+def migrate():
+    """Crea las tablas y añade columnas nuevas a bases de datos que ya existían."""
     db.create_all()
+    insp = inspect(db.engine)
+    added_box = False
+    with db.engine.begin() as conn:
+        cols = {c["name"] for c in insp.get_columns("item_stat")}
+        if "box" not in cols:
+            conn.execute(text("ALTER TABLE item_stat ADD COLUMN box INTEGER NOT NULL DEFAULT 0"))
+            added_box = True
+        if "due" not in cols:
+            conn.execute(text("ALTER TABLE item_stat ADD COLUMN due TIMESTAMP NULL"))
+        ucols = {c["name"] for c in insp.get_columns("user")}
+        if "prefs" not in ucols:
+            conn.execute(text('ALTER TABLE "user" ADD COLUMN prefs TEXT NULL'))
+    if added_box:
+        # Repartir lo ya practicado en cajas según el historial
+        for s in ItemStat.query.all():
+            if s.last_ok and s.right > s.wrong:
+                s.box = min(1 + (s.right - s.wrong) // 2, 3)
+            else:
+                s.box = 0
+            s.due = (s.updated_at or now()) + timedelta(days=INTERVALS[s.box])
+        db.session.commit()
+
+
+with app.app_context():
+    migrate()
 
 
 # ---------------------------------------------------------------- utilidades
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
 KINDS = {"vocab", "gram", "sent"}
 _login_attempts = defaultdict(list)  # ip -> [timestamps]
+_gz_cache = {}
+TEXT_EXT = (".json", ".js", ".css", ".html", ".webmanifest", ".svg")
 
 
 def too_many_attempts(ip, limit=10, window=600):
@@ -103,6 +144,10 @@ def err(msg, code=400):
     return jsonify({"error": msg}), code
 
 
+def epoch(dt):
+    return int(dt.replace(tzinfo=timezone.utc).timestamp()) if dt else 0
+
+
 @app.before_request
 def json_only_for_writes():
     # Las escrituras solo aceptan JSON: un formulario de otro sitio no puede enviarlo sin CORS.
@@ -110,13 +155,53 @@ def json_only_for_writes():
         return err("Se esperaba JSON.", 415)
 
 
+@app.before_request
+def gzip_static():
+    """Sirve los archivos de texto comprimidos (mucho más rápido en el celular)."""
+    if request.method != "GET":
+        return None
+    path = request.path
+    if path == "/":
+        path = "/index.html"
+    if not path.endswith(TEXT_EXT) or "gzip" not in request.headers.get("Accept-Encoding", ""):
+        return None
+    fp = safe_join(app.static_folder, path.lstrip("/"))
+    if not fp or not os.path.isfile(fp):
+        return None
+    st = os.stat(fp)
+    key = (fp, st.st_mtime_ns, st.st_size)
+    data = _gz_cache.get(key)
+    if data is None:
+        with open(fp, "rb") as f:
+            data = gzip.compress(f.read(), 6)
+        _gz_cache[key] = data
+    resp = make_response(data)
+    mt = mimetypes.guess_type(fp)[0] or "application/octet-stream"
+    if path.endswith(".webmanifest"):
+        mt = "application/manifest+json"
+    if mt.startswith("text/") or mt in ("application/javascript", "application/json"):
+        mt += "; charset=utf-8"
+    resp.headers["Content-Type"] = mt
+    resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
 @app.after_request
 def security_headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     resp.headers.setdefault("X-Frame-Options", "DENY")
-    if request.path.startswith(("/audio/", "/data/")):
-        resp.headers["Cache-Control"] = "public, max-age=604800"
+    resp.headers.setdefault("Permissions-Policy", "microphone=(self)")
+    p = request.path
+    if p.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    elif request.args.get("v"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif p in ("/", "/index.html"):
+        resp.headers["Cache-Control"] = "no-cache"
+    elif p.startswith(("/audio/", "/data/")):
+        resp.headers["Cache-Control"] = "public, max-age=3600"
     return resp
 
 
@@ -200,7 +285,49 @@ def change_password():
     return jsonify({"ok": True})
 
 
+# ---------------------------------------------------------------- preferencias
+@app.get("/api/prefs")
+def get_prefs():
+    u = current_user()
+    if not u:
+        return err("Inicia sesión.", 401)
+    try:
+        prefs = json.loads(u.prefs) if u.prefs else {}
+    except ValueError:
+        prefs = {}
+    return jsonify({"prefs": prefs})
+
+
+@app.post("/api/prefs")
+def save_prefs():
+    u = current_user()
+    if not u:
+        return err("Inicia sesión.", 401)
+    d = request.get_json(silent=True) or {}
+    prefs = d.get("prefs")
+    if not isinstance(prefs, dict):
+        return err("Preferencias no válidas.")
+    raw = json.dumps(prefs, ensure_ascii=False)
+    if len(raw) > 60000:
+        return err("Tus textos guardados son demasiado largos.")
+    u.prefs = raw
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
 # ---------------------------------------------------------------- progreso
+def schedule(s, ok, t):
+    """Repaso espaciado tipo Leitner."""
+    if ok:
+        early = s.due is not None and s.box > 0 and s.due > t + timedelta(hours=12)
+        if not early:
+            s.box = min(s.box + 1, MAX_BOX)
+            s.due = t + timedelta(days=INTERVALS[s.box])
+    else:
+        s.box = 0
+        s.due = t
+
+
 @app.post("/api/session")
 def save_session():
     u = current_user()
@@ -221,10 +348,11 @@ def save_session():
     if not clean:
         return err("Datos de sesión no válidos.")
     existing = {s.key: s for s in ItemStat.query.filter(ItemStat.user_id == u.id, ItemStat.key.in_({c[0] for c in clean}))}
+    t = now()
     for key, section, ok in clean:
         s = existing.get(key)
         if not s:
-            s = ItemStat(user_id=u.id, key=key, kind=kind, section=section, right=0, wrong=0)
+            s = ItemStat(user_id=u.id, key=key, kind=kind, section=section, right=0, wrong=0, box=0, due=None)
             db.session.add(s)
             existing[key] = s
         if ok:
@@ -233,11 +361,13 @@ def save_session():
             s.wrong += 1
         s.last_ok = ok
         s.section = section
-        s.updated_at = now()
+        schedule(s, ok, t)
+        s.updated_at = t
     db.session.add(StudySession(user_id=u.id, kind=kind, mode=str(d.get("mode", ""))[:16],
                                 total=len(clean), correct=sum(1 for c in clean if c[2])))
     db.session.commit()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "items": [[k, existing[k].box, epoch(existing[k].due), existing[k].right, existing[k].wrong]
+                                          for k in {c[0] for c in clean}]})
 
 
 @app.get("/api/stats")
@@ -246,41 +376,57 @@ def stats():
     if not u:
         return err("Inicia sesión.", 401)
     items = ItemStat.query.filter_by(user_id=u.id).all()
-    by_section = defaultdict(lambda: {"seen": 0, "mastered": 0, "right": 0, "wrong": 0})
-    for s in items:
-        b = by_section[(s.kind, s.section)]
-        b["seen"] += 1
-        b["right"] += s.right
-        b["wrong"] += s.wrong
-        if s.last_ok and s.right > s.wrong:
-            b["mastered"] += 1
-    weak = [s.key for s in items if not s.last_ok]
-    sessions = StudySession.query.filter_by(user_id=u.id).order_by(StudySession.created_at.desc()).all()
-    days = sorted({s.created_at.date() for s in sessions}, reverse=True)
-    streak, today = 0, now().date()
-    if days and (today - days[0]).days <= 1:
-        streak, prev = 1, days[0]
-        for d in days[1:]:
-            if (prev - d).days == 1:
-                streak, prev = streak + 1, d
-            else:
-                break
-    week_ago = now() - timedelta(days=7)
+    since = now() - timedelta(days=120)
+    sessions = (StudySession.query.filter(StudySession.user_id == u.id, StudySession.created_at >= since)
+                .order_by(StudySession.created_at.desc()).limit(1500).all())
+    total_sessions = StudySession.query.filter_by(user_id=u.id).count()
     return jsonify({
-        "totals": {
-            "answers": sum(s.right + s.wrong for s in items),
-            "right": sum(s.right for s in items),
-            "items_seen": len(items),
-            "mastered": sum(1 for s in items if s.last_ok and s.right > s.wrong),
-            "sessions": len(sessions),
-            "week_sessions": sum(1 for s in sessions if s.created_at >= week_ago),
-            "streak": streak,
-        },
-        "sections": [{"kind": k, "section": sec, **v} for (k, sec), v in by_section.items()],
-        "weak": weak,
-        "recent": [{"kind": s.kind, "mode": s.mode, "total": s.total, "correct": s.correct,
-                    "at": s.created_at.isoformat() + "Z"} for s in sessions[:10]],
+        "items": [[s.key, s.box, epoch(s.due), s.right, s.wrong] for s in items],
+        "sessions": [[epoch(s.created_at), s.kind, s.total, s.correct] for s in sessions],
+        "total_sessions": total_sessions,
+        "server_time": epoch(now()),
     })
+
+
+@app.post("/api/import")
+def import_progress():
+    """Sube el progreso que el usuario hizo sin cuenta (solo si su cuenta aún no tiene progreso)."""
+    u = current_user()
+    if not u:
+        return err("Inicia sesión.", 401)
+    if ItemStat.query.filter_by(user_id=u.id).first():
+        return jsonify({"ok": True, "imported": 0})
+    d = request.get_json(silent=True) or {}
+    items, sessions = d.get("items") or [], d.get("sessions") or []
+    if not isinstance(items, list) or not isinstance(sessions, list) or len(items) > 5000 or len(sessions) > 1000:
+        return err("Datos no válidos.")
+    n = 0
+    seen_keys = set()
+    for it in items:
+        try:
+            key, kind, section, box, due, right, wrong = it
+            key, section = str(key)[:24], str(section)[:80]
+            box, due, right, wrong = int(box), int(due), int(right), int(wrong)
+        except (TypeError, ValueError):
+            continue
+        if kind not in KINDS or not key or key in seen_keys or not (0 <= box <= MAX_BOX) or not (0 <= right <= 100000) or not (0 <= wrong <= 100000):
+            continue
+        seen_keys.add(key)
+        due_dt = datetime.fromtimestamp(max(0, min(due, 4102444800)), timezone.utc).replace(tzinfo=None) if due else None
+        db.session.add(ItemStat(user_id=u.id, key=key, kind=kind, section=section or "-", right=right, wrong=wrong,
+                                last_ok=box > 0, box=box, due=due_dt))
+        n += 1
+    for se in sessions:
+        try:
+            at, kind, total, correct = int(se[0]), se[1], int(se[2]), int(se[3])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if kind not in KINDS or not (0 < total <= 1000) or not (0 <= correct <= total):
+            continue
+        created = datetime.fromtimestamp(max(0, min(at, 4102444800)), timezone.utc).replace(tzinfo=None)
+        db.session.add(StudySession(user_id=u.id, kind=kind, mode="import", total=total, correct=correct, created_at=created))
+    db.session.commit()
+    return jsonify({"ok": True, "imported": n})
 
 
 @app.post("/api/reset")

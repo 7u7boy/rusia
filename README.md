@@ -1,61 +1,55 @@
-# Ruso A1 · Práctica
+# Ruso A1 · Точка Ру — web de práctica (v2)
 
-Sitio para practicar ruso nivel A1 (curso *Точка Ру A1*): vocabulario con audio, gramática (6 casos, pronombres, adjetivos, verbos), oraciones y una referencia con tablas. Los estudiantes pueden crear una cuenta y su progreso se guarda en PostgreSQL.
+Web para estudiar ruso nivel A1 con el libro *Точка Ру A1*: vocabulario con audio, gramática, pronunciación,
+monólogos y simulacro de examen. Funciona en el celular y en la computadora, con cuentas y progreso en la nube.
+
+## Qué incluye
+
+- **Hoy**: meta diaria, racha, repaso inteligente (repetición espaciada) y la lección que toca.
+- **Curso**: unidades 1–5 por lecciones (1.1 … 5.3), con palabras, gramática y teoría de cada lección.
+- **Practicar**: 11 modos de vocabulario (tarjetas, escuchar, parejas, dictado, acento, micrófono…),
+  gramática por temas, 6 modos de frases y conjugación de 59 verbos.
+- **Hablar**: preguntas del examen oral con respuesta modelo, monólogos (leer, memorizar con huecos y
+  grabarse; también textos propios) y pronunciación con reconocimiento de voz.
+- **Teoría**: alfabeto con audio, 12 reglas de pronunciación, tablas de gramática y verbos conjugados.
+- **Simulacro de examen**: léxico y gramática, audición, lectura, escritura y oral, con nota final.
 
 ## Estructura
 
 ```
-app.py            Servidor Flask: cuentas, progreso y API
-requirements.txt  Dependencias
-Procfile          Comando de arranque (gunicorn)
+app.py              Flask: cuentas, progreso, repaso espaciado, preferencias (y migra la base de datos sola)
+requirements.txt
+Procfile            gunicorn
 static/
-  index.html, style.css, app.js   La web (funciona en PC y celular)
-  data/           vocab.json, gram.json, sent.json, tabla.html
-  audio/          irina/ y dmitri/ → w/ (palabras) y s/ (oraciones)
+  index.html        página única
+  css/app.css       diseño (claro y oscuro)
+  js/               core.js, runner.js (ejercicios), pages.js, speak.js (hablar), exam.js (simulacro)
+  data/             vocab, gram, sent, lessons, verbs, speak, texts, alphabet (.json) y tabla.html
+  audio/irina|ruslan/{w,s,x}/<id>.mp3   voces femenina y masculina
+  icons/, manifest.webmanifest           para instalarla en el celular
 ```
 
-## Probarlo en tu computadora
+## Probar en local
 
-```bash
+```
 pip install -r requirements.txt
-python app.py
+SECRET_KEY=algo python -m flask --app app run
 ```
 
-Abre http://localhost:5000. En local usa SQLite (`local.db`), no necesitas PostgreSQL.
+Sin `DATABASE_URL` usa SQLite (`local.db`).
 
-## Publicarlo en Railway
+## Publicar en Railway
 
-1. Sube esta carpeta a un repositorio nuevo de GitHub.
-2. En Railway: **New Project → Deploy from GitHub repo** y elige el repositorio.
-3. En el mismo proyecto: **New → Database → PostgreSQL**.
-4. En el servicio web, pestaña **Variables**, añade:
-   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (referencia a la base de datos)
-   - `SECRET_KEY` = una cadena larga y aleatoria (por ejemplo, la salida de `python -c "import secrets; print(secrets.token_hex(32))"`)
-5. En **Settings → Networking**, pulsa **Generate Domain** (o conecta tu dominio propio).
+Variables: `DATABASE_URL=${{Postgres.DATABASE_URL}}` y `SECRET_KEY`.
+Al arrancar, la app añade sola las columnas nuevas (`box`, `due`, `prefs`): no hay que tocar la base de datos.
 
-Las tablas de la base de datos se crean solas al arrancar.
+```
+git add -A
+git commit -m "Web v2"
+git push
+```
 
-## API
+## Audio
 
-| Método | Ruta | Uso |
-|---|---|---|
-| POST | `/api/register` | Crear cuenta `{username, name, password}` |
-| POST | `/api/login` | Entrar `{username, password}` |
-| POST | `/api/logout` | Salir |
-| GET | `/api/me` | Usuario actual |
-| POST | `/api/password` | Cambiar contraseña `{old, new}` |
-| POST | `/api/session` | Guardar resultados `{kind, mode, results:[{key, section, ok}]}` |
-| GET | `/api/stats` | Progreso del usuario |
-| POST | `/api/reset` | Borrar el progreso del usuario |
-| GET | `/api/leaderboard` | Ranking de la semana (nombre y puntos) |
-
-## Añadir contenido
-
-El contenido está en `static/data/*.json`. Cada palabra tiene un `id` y su audio en `static/audio/<voz>/w/<id>.mp3`. Para nuevas unidades, añade las secciones al JSON y genera su audio con el mismo `id`.
-
-## Notas
-
-- Las contraseñas se guardan cifradas (scrypt de Werkzeug); nunca en texto plano.
-- El login tiene un límite simple de intentos por IP.
-- El ranking muestra el nombre que cada estudiante eligió al registrarse.
-"# rusia" 
+Generado con Piper (voces `ru_RU-irina-medium` y `ru_RU-ruslan-medium`), con el acento marcado en cada palabra,
+y verificado automáticamente con un reconocedor de voz (GigaAM). Ante la duda, sigue la pronunciación de tu profesora.
