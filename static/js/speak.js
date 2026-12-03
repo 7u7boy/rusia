@@ -23,13 +23,13 @@ PAGES.hablar = ([sub, id]) => {
 
 /* ---------------- preguntas del oral ---------------- */
 function pageOral() {
-  const cfg = Object.assign({ units: ["1", "2", "3", "4", "5"], n: 5, hide: false }, store.get("oralcfg", {}));
+  const cfg = Object.assign({ units: ["1", "2", "3", "4", "5", "6"], n: 5, hide: false }, store.get("oralcfg", {}));
   const save = () => store.set("oralcfg", cfg);
   const pool = () => S.data.speak.oral.filter(q => cfg.units.includes(q.l[0]));
   const stats = S.prefs.oral || {};
   view().innerHTML = `<button class="back" onclick="go('#/hablar')">← Hablar</button><h1>Preguntas del examen oral</h1>
     <p class="muted">Escuchas la pregunta, respondes en voz alta (si quieres, te grabas) y comparas con una respuesta modelo.</p>
-    <div class="label">Unidades</div><div class="chips">${["1", "2", "3", "4", "5"].map(u => `<button class="chip ${cfg.units.includes(u) ? "on" : ""}" data-u="${u}">Unidad ${u}</button>`).join("")}</div>
+    <div class="label">Unidades</div><div class="chips">${S.data.lessons.units.map(x => x.n).map(u => `<button class="chip ${cfg.units.includes(u) ? "on" : ""}" data-u="${u}">Unidad ${u}</button>`).join("")}</div>
     <div class="label">Número de preguntas</div><div class="chips">${[5, 10, 20].map(n => `<button class="chip ${cfg.n === n ? "on" : ""}" data-n="${n}">${n === 5 ? "5 (como en el examen)" : n}</button>`).join("")}</div>
     <div class="label">Dificultad</div><div class="chips"><button class="chip ${cfg.hide ? "" : "on"}" data-h="0">Ver el texto de la pregunta</button><button class="chip ${cfg.hide ? "on" : ""}" data-h="1">Solo escuchar (más difícil)</button></div>
     <button class="btn wide mt2" id="ogo">Empezar (${Math.min(cfg.n, pool().length)} preguntas)</button>

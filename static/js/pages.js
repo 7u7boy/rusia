@@ -108,7 +108,7 @@ PAGES.curso = () => {
   }).join("");
   view().innerHTML = `<h1>Curso</h1><p class="muted">Todo el libro <i>Точка Ру A1</i> organizado por unidades y lecciones. El anillo verde muestra lo que ya dominas.</p>
     ${units}<section class="unit"><div class="unit-h"><div class="unit-n" style="background:linear-gradient(135deg,#0ea5a4,#2f55d4)">Г</div><div><h2 style="margin:0">Gramática general</h2><div class="small muted">Casos, declinación y verbos de todo el curso</div></div></div><div class="grid g2">${topics}</div></section>
-    <p class="small muted mt2 center">Próximamente: la unidad 6.</p>`;
+    <p class="small muted mt2 center">Próximamente: más lecciones de la unidad 6.</p>`;
   $$("[data-topic]").forEach(el => el.onclick = () => {
     const t = S.data.lessons.topics[+el.dataset.topic];
     const items = t.gram.flatMap(gramOfSection);
